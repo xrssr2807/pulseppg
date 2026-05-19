@@ -162,6 +162,8 @@ class Model(Base_ModelClass):
             return total_loss, {}
 
     def calc_distance(self, anchor: torch.Tensor, candidate: torch.Tensor):
+        """Single pair distance computation.
+        anchor: (B, T, C), candidate: (B, T, C) -> returns (B,)"""
         self.net.eval()
         with torch.no_grad():
             query = anchor[:, :, self.config.query_dims].to(self.device)
@@ -180,18 +182,126 @@ class Model(Base_ModelClass):
                 mask_0ismissing_samesamp[:, ::self.net.stride] = mask_0ismissing[:, ::self.net.stride]
             else:
                 mask_0ismissing_downsamp, mask_0ismissing_samesamp = mask_0ismissing, mask_0ismissing
-                
+
             reconstruct_loss = torch.sum(torch.square(reconstruction[~mask_0ismissing_downsamp].view(query.shape[0],
                                                                                                      -1,
                                                                                                      query.shape[-1]) - \
                                                       query[~mask_0ismissing_samesamp].view(query.shape[0],
                                                                                              -1,
-                                                                                             query.shape[-1]).cuda()), 
+                                                                                             query.shape[-1]).cuda()),
                                                                                              dim=(1,2))
 
         self.net.train()
 
         return reconstruct_loss
+
+    def calc_distance_batched(self, anchors: torch.Tensor, candidates: torch.Tensor, chunk_size: int = 2):
+        """Batched distance computation with chunking to avoid OOM.
+        anchors: (N, B, T, C), candidates: (N, B, T, C) -> returns (N, B)
+        Processes in chunks of chunk_size to stay within GPU memory limits."""
+        self.net.eval()
+        N = anchors.shape[0]
+        all_distances = []
+
+        for start in range(0, N, chunk_size):
+            end = min(start + chunk_size, N)
+            anchor_chunk = anchors[start:end]  # (chunk, B, T, C)
+            cand_chunk = candidates[start:end]
+
+            B, T, C_q = anchor_chunk.shape[1], anchor_chunk.shape[2], anchor_chunk.shape[3]
+            n_query = len(self.config.query_dims) if isinstance(self.config.query_dims, (list, tuple)) else 1
+            stride = self.net.stride
+            chunk_size_actual = end - start
+
+            # Flatten batch dim
+            query = anchor_chunk.reshape(chunk_size_actual * B, T, n_query).to(self.device)
+            key = cand_chunk.reshape(chunk_size_actual * B, T, n_query).to(self.device)
+
+            # Shared mask
+            mask_valid = torch.ones(chunk_size_actual * B, T, n_query, dtype=bool, device=self.device)
+            time_inds = np.arange(T)
+            masked_inds = np.random.choice(time_inds, T // 2, replace=False)
+            mask_valid[:, masked_inds, :] = False
+
+            if stride != 1:
+                mask_down_valid = mask_valid[:, ::stride]
+                query_at_stride = query[:, ::stride, :]
+                mask_query_missing = ~mask_down_valid
+            else:
+                mask_down_valid = mask_valid
+                query_at_stride = query
+                mask_query_missing = ~mask_valid
+
+            with torch.no_grad():
+                reconstruction, _ = self.net(query_in=query, key_in=key, mask=mask_valid)
+
+            recon_missing = reconstruction[mask_down_valid == False]
+            query_missing = query_at_stride[mask_query_missing]
+
+            n_missing_total = recon_missing.shape[0]
+            n_missing_per = n_missing_total // (chunk_size_actual * B)
+            recon_missing = recon_missing.view(chunk_size_actual, B, n_missing_per, n_query)
+            query_missing = query_missing.view(chunk_size_actual, B, n_missing_per, n_query)
+
+            distances = torch.square(recon_missing - query_missing).sum(dim=(2, 3))
+            all_distances.append(distances)
+
+            # Clean up intermediate tensors
+            del query, key, mask_valid, reconstruction, recon_missing, query_missing
+            torch.cuda.empty_cache()
+
+        self.net.train()
+        return torch.cat(all_distances, dim=0)
+        """Batched version: anchors shape [N, B, T, C], candidates shape [N, B, T, C].
+        Returns distances shape [N, B]."""
+        self.net.eval()
+        N, B, T, C = anchors.shape
+        n_query = len(self.config.query_dims) if isinstance(self.config.query_dims, (list, tuple)) else 1
+        stride = self.net.stride
+
+        # Flatten batch dim for single forward pass
+        query = anchors.reshape(N * B, T, n_query).to(self.device)
+        key = candidates.reshape(N * B, T, n_query).to(self.device)
+
+        # Shared mask for all samples (True=valid/unmasked, False=masked/missing)
+        mask_valid = torch.ones(N * B, T, n_query, dtype=bool, device=self.device)
+        time_inds = np.arange(T)
+        masked_inds = np.random.choice(time_inds, T // 2, replace=False)
+        mask_valid[:, masked_inds, :] = False  # False = missing
+
+        if stride != 1:
+            # At downsampled resolution (T/stride time steps)
+            # mask_down_valid[i] = True means position i was NOT masked
+            mask_down_valid = mask_valid[:, ::stride]  # (N*B, T/stride, n_query)
+            # Query at stride positions, select those that were masked
+            query_at_stride = query[:, ::stride, :]  # (N*B, T/stride, n_query)
+            mask_query_missing = ~mask_down_valid  # True where position was masked
+        else:
+            mask_down_valid = mask_valid
+            query_at_stride = query
+            mask_query_missing = ~mask_valid
+
+        # Single forward pass
+        reconstruction, _ = self.net(
+            query_in=query, key_in=key, mask=mask_valid
+        )
+        # reconstruction shape: (N*B, T/stride, n_query) if stride>1
+
+        # Select only masked (missing) positions for loss
+        # Both recon_missing and query_missing have same shape: (n_missing_total, n_query)
+        recon_missing = reconstruction[mask_down_valid == False]  # masked positions in reconstruction
+        query_missing = query_at_stride[mask_query_missing]  # same masked positions in query
+
+        # Reshape to (N, B, n_missing_per_sample, n_query) and sum
+        n_missing_total = recon_missing.shape[0]
+        n_missing_per = n_missing_total // (N * B)
+        recon_missing = recon_missing.view(N, B, n_missing_per, n_query)
+        query_missing = query_missing.view(N, B, n_missing_per, n_query)
+
+        distances = torch.square(recon_missing - query_missing).sum(dim=(2, 3))
+
+        self.net.train()
+        return distances
 
 
 ######################################################################

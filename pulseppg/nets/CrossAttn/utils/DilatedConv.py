@@ -156,6 +156,10 @@ class PartialConv1d(nn.Conv1d):
                 else:
                     mask = mask_in.float()
 
+                # Expand mask channels to match input channels if needed
+                if mask.shape[1] != input.shape[1]:
+                    mask = mask.expand(-1, input.shape[1], -1).contiguous()
+
                 self.update_mask = F.conv1d(
                     mask,
                     self.weight_maskUpdater,

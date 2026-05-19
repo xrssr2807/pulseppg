@@ -52,7 +52,7 @@ class Model(Base_ModelClass):
             dataset,
             batch_size=self.batch_size,
             shuffle=train,
-            num_workers=torch.get_num_threads(),
+            num_workers=4,  # Fixed for 16 vCPU servers
         )
 
         return loader
@@ -149,41 +149,35 @@ class Model(Base_ModelClass):
             for out_dict in tqdm(
                 dataloader, desc="Training" if train else "Evaluating", leave=False
             ):
-                anchor_signal = out_dict["signal"]
-                withinuser_cand_signals = out_dict["withinuser_cand_signals"]
+                anchor_signal = out_dict["signal"]  # (B, T, C)
+                withinuser_cand_signals = out_dict["withinuser_cand_signals"]  # (B, N, T, C)
 
-                (
-                    bs,
-                    withinuser_candsetsize,
-                    length,
-                    channels,
-                ) = withinuser_cand_signals.shape
-                distances = []
+                bs, withinuser_candsetsize, length, ch = withinuser_cand_signals.shape
+                num_dists = (bs - 1) + withinuser_candsetsize
+
+                # Batch all distance computations, then process in chunks to avoid OOM
+                anchors_batched = []
+                candidates_batched = []
+
+                # Rotation distances: compare anchor_i with anchor_(i+idx)
                 for idx in range(1, bs):
-                    # compare anchor_i with anchor_(i+idx)
-                    rotated_anchor_signal = torch.cat(
-                        (anchor_signal[idx:, :], anchor_signal[:idx, :]), dim=0
-                    )
-                    distance = self.motifdist.calc_distance(
-                        anchor=anchor_signal.cuda(),
-                        candidate=rotated_anchor_signal.cuda(),
-                    )
-                    distances.append(distance)
+                    rotated = torch.cat((anchor_signal[idx:], anchor_signal[:idx]), dim=0)
+                    anchors_batched.append(anchor_signal)
+                    candidates_batched.append(rotated)
 
-                for idx in range(withinuser_cand_signals.shape[1]):
-                    distance = self.motifdist.calc_distance(
-                        anchor=anchor_signal.cuda(),
-                        candidate=withinuser_cand_signals[:, idx, :].cuda(),
-                    )
-                    distances.append(distance)
+                # Within-user candidate distances
+                for idx in range(withinuser_candsetsize):
+                    anchors_batched.append(anchor_signal)
+                    candidates_batched.append(withinuser_cand_signals[:, idx])  # (B, T, C)
 
-                distances = torch.stack(
-                    distances
-                )  # shape [(bs-1)+candset_sizes, batch_size]
-                # sort candidate set based on distances
-                _, sortedinds = torch.sort(
-                    distances, dim=0
-                )  # ascending order, distances increasing.
+                anchors_batched = torch.stack(anchors_batched)   # (num_dists, B, T, C)
+                candidates_batched = torch.stack(candidates_batched)
+
+                # Process in chunks of 2 to balance GPU utilization and memory
+                distances = self.motifdist.calc_distance_batched(
+                    anchors_batched, candidates_batched, chunk_size=2
+                )  # (num_dists, B)
+                _, sortedinds = torch.sort(distances, dim=0)
 
                 # this should be a BS x Channel output
                 emb_ancs = self.net(
@@ -295,6 +289,9 @@ class RelCon_ValidCandFolders_Dataset(OnTheFly_FolderNpyDataset):
         withinuser_cand_signals = []
         for name in withinuser_cand_names:
             withinuser_cand_signal = np.load(name).astype(np.float32)
+            # Transpose if stored as (channels, time) -> (time, channels)
+            if withinuser_cand_signal.ndim == 2 and withinuser_cand_signal.shape[0] < withinuser_cand_signal.shape[1]:
+                withinuser_cand_signal = withinuser_cand_signal.T
             withinuser_cand_signals.append(withinuser_cand_signal)
 
         withinuser_cand_signals = np.stack(withinuser_cand_signals)

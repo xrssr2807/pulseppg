@@ -15,7 +15,7 @@ allmotifdist_expconfigs["motifdist"] = MotifDist_ModelConfig(
     key_dims =  [0],
 
     data_config=Mask_DatasetConfig(
-        data_folder="pulseppg/data/datasets/our_data",
+        data_folder="/root/autodl-tmp/our_data",
         data_normalizer_path=False,
         data_clipping=False,
         mask_extended=300

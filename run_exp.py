@@ -1,7 +1,16 @@
 # import pdb; pdb.set_trace()
+import os
+import sys
+
+# Environment setup for remote servers with different CUDA/cuDNN configurations.
+# If LD_LIBRARY_PATH is set to point to conda's cuDNN, it will take precedence.
+# This is useful when system cuDNN has compatibility issues.
+conda_lib_path = os.path.expanduser("~/miniconda3/lib")  # Adjust for your conda path
+if os.path.exists(conda_lib_path):
+    os.environ["LD_LIBRARY_PATH"] = conda_lib_path + ":" + os.environ.get("LD_LIBRARY_PATH", "")
+
 import argparse
 import torch
-import os
 import csv
 import numpy as np
 
@@ -37,6 +46,8 @@ if __name__ == "__main__":
     parser.add_argument("--dontprint", help="Printing verbose output",
                         action='store_true', default=False)
     parser.add_argument("--resume_on", help="resume unfinished model training",
+                        action='store_true', default=False)
+    parser.add_argument("--train_only", help="Only run training, skip evaluation",
                         action='store_true', default=False)
     args = parser.parse_args()
 

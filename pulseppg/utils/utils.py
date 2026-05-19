@@ -52,10 +52,10 @@ def init_dl_program(config, device_name, seed=42, use_tf32=False, max_threads=No
             torch.cuda.set_device(t_device)
     devices.reverse()
 
-    # # unfortunately, with dilated convolutions these are too slow to be enabled
-    # torch.backends.cudnn.enabled = True
-    # torch.backends.cudnn.deterministic = True
-    # torch.backends.cudnn.benchmark = True
+    # cuDNN settings - enabled for better performance
+    torch.backends.cudnn.enabled = True
+    torch.backends.cudnn.benchmark = True
+    torch.backends.cudnn.deterministic = False
 
     if hasattr(torch.backends.cudnn, "allow_tf32"):
         torch.backends.cudnn.allow_tf32 = use_tf32

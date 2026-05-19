@@ -15,7 +15,7 @@ allpulseppg_expconfigs["pulseppg"] = RelCon_ModelConfig(
     motifdist_expconfig_key="motifdist",
 
     data_config=SSLDataConfig(
-        data_folder="pulseppg/data/datasets/our_data",
+        data_folder="/root/autodl-tmp/our_data",
         data_normalizer_path=False,
         data_clipping=False,
     ),

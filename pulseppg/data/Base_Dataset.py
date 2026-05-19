@@ -161,6 +161,10 @@ class OnTheFly_FolderNpyDataset(Base_Dataset):
 
         signal = self.normalize_and_clip(signal, filepath)
 
+        # Transpose if stored as (channels, time) -> (time, channels)
+        if signal.ndim == 2 and signal.shape[0] < signal.shape[1]:
+            signal = signal.T
+
         output_dict = {"signal": signal, "filepath": str(filepath)}
 
         return output_dict
