@@ -1,27 +1,12 @@
-# 训练权重 / 输出
-pulseppg/experiments/out/**/*.pkl
-pulseppg/experiments/out/**/*.joblib
-
-# TensorBoard 日志
-pulseppg/experiments/out/**/tb/
-
-# 训练数据
+# 实验输出（权重、日志、图表）
+pulseppg/experiments/out/
+# 训练数据 & 下游转换数据
 pulseppg/data/datasets/
-
+# 遗留的 motifdist 输出
+pulseppg/motifdist/
 # Python 缓存
 __pycache__/
 *.pyc
-
-# IDE / 编辑器
+# IDE
 .vscode/
 .ipynb_checkpoints/
-
-# 临时脚本
-convert_*.py
-run_*_finetune.py
-convert_pkl_to_npy.py
-
-# 其他
-pulseppg/motifdist/
-pulseppg/experiments/out/**/log.txt
-pulseppg/experiments/out/**/*.csv
