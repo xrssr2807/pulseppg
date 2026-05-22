@@ -84,11 +84,9 @@ class Model(Base_ModelClass):
             data_config = self.config.data_config, X=self.val_data, y=self.val_labels, train=False
         )
 
-        # Create per-step cosine annealing scheduler
-        steps_per_epoch = len(train_loader)
-        total_steps = steps_per_epoch * self.config.epochs
+        # Create per-epoch cosine annealing scheduler
         if self.scheduler is None:
-            self.scheduler = CosineAnnealingLR(self.optimizer, T_max=total_steps, eta_min=1e-6)
+            self.scheduler = CosineAnnealingLR(self.optimizer, T_max=self.config.epochs, eta_min=1e-6)
 
         train_loss_list, val_loss_list = [], []
         best_val_loss = np.inf
@@ -120,6 +118,7 @@ class Model(Base_ModelClass):
             val_loss, val_printouts = self.run_one_epoch(val_loader, train=False)
             val_loss_list.append(val_loss)
 
+            self.scheduler.step()
             current_lr = self.scheduler.get_last_lr()[0]
 
             state_dict = self.create_state_dict(epoch, val_loss)
@@ -173,11 +172,14 @@ class Model(Base_ModelClass):
                 anchors_batched = torch.stack(anchors_batched)   # (num_dists, B, T, C)
                 candidates_batched = torch.stack(candidates_batched)
 
-                # Process in chunks of 2 to balance GPU utilization and memory
+                # Process in chunks to balance GPU utilization and memory
                 distances = self.motifdist.calc_distance_batched(
-                    anchors_batched, candidates_batched, chunk_size=2
+                    anchors_batched, candidates_batched, chunk_size=6
                 )  # (num_dists, B)
+                # Free large intermediate tensors
+                del anchors_batched, candidates_batched
                 _, sortedinds = torch.sort(distances, dim=0)
+                del distances
 
                 # this should be a BS x Channel output
                 emb_ancs = self.net(
@@ -203,7 +205,6 @@ class Model(Base_ModelClass):
                 if train:
                     loss.backward()
                     self.optimizer.step()
-                    self.scheduler.step()
                     self.optimizer.zero_grad()
 
                 total_loss += loss.item()
